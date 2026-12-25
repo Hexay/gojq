@@ -5211,6 +5211,15 @@
     {"y":[2]}
     [2]
 
+- name: fromstream function with multiple values
+  args:
+    - -c
+    - '[fromstream(.[])] | ., (.[1].a.b = 0)'
+  input: '[[["a","b"],1],[["a","c"],2],[["a"]],[["a"],{"b":3}],[["a","c"],4],[["a"]],[[],[5]],[[0],6],[[2],7],[[2]]]'
+  expected: |
+    [{"a":{"b":1,"c":2}},{"a":{"b":3,"c":4}},[5],[6,null,7]]
+    [{"a":{"b":1,"c":2}},{"a":{"b":0,"c":4}},[5],[6,null,7]]
+
 - name: tostream function
   args:
     - -c
@@ -5565,6 +5574,25 @@
   input: '{"x":1, "y": [1,2,3]}'
   expected: |
     {"x":1,"y":[1,null,3],"z":null}
+
+- name: pick function not to modify the input value
+  args:
+    - -c
+    - '., pick(.x, .x.y, .z[1:], .z[0]), ., pick(.x.y[0], .x)'
+  input: '{"x":{"y":[1,2]},"z":[3,4,5]}'
+  expected: |
+    {"x":{"y":[1,2]},"z":[3,4,5]}
+    {"x":{"y":[1,2]},"z":[3,5]}
+    {"x":{"y":[1,2]},"z":[3,4,5]}
+    {"x":{"y":[1,2]}}
+
+- name: pick function with allocator function
+  args:
+    - 'pick(_allocator)'
+  input: 'null'
+  error: |
+    function not defined: _allocator/0
+  exit_code: 3
 
 - name: map_values function
   args:

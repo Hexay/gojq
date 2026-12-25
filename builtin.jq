@@ -112,15 +112,16 @@ def truncate_stream(f):
   . as $n | null | f |
   if .[0] | length > $n then .[0] |= .[$n:] else empty end;
 def fromstream(f):
+  _allocator as $a |
   foreach f as $pv (
     null;
     if .e then null end |
     $pv as [$p, $v] |
     if $pv | length == 2 then
-      setpath(["v"] + $p; $v) |
-      setpath(["e"]; $p | length == 0)
+      _setpath(["v"] + $p; $v; $a) |
+      _setpath(["e"]; $p | length == 0; $a)
     else
-      setpath(["e"]; $p | length == 1)
+      _setpath(["e"]; $p | length == 1; $a)
     end;
     if .e then .v else empty end
   );
@@ -132,8 +133,8 @@ def tostream:
 def del(f): delpaths([path(f)]);
 def paths: path(..) | select(. != []);
 def paths(f): path(.. | select(f)) | select(. != []);
-def pick(f): . as $v |
-  reduce path(f) as $p (null; setpath($p; $v | getpath($p)));
+def pick(f): . as $v | _allocator as $a |
+  reduce path(f) as $p (null; _setpath($p; $v | getpath($p); $a));
 
 def fromdateiso8601: strptime("%Y-%m-%dT%H:%M:%S%z") | mktime;
 def todateiso8601: strftime("%Y-%m-%dT%H:%M:%SZ");

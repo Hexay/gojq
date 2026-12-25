@@ -1534,43 +1534,60 @@ func funcIsnormal(v any) any {
 
 // An `allocator` creates new maps and slices, stores the allocated addresses.
 // This allocator is used to reduce allocations on assignment operator (`=`),
-// update-assignment operator (`|=`), and the `map_values`, `del`, `delpaths`
-// functions. The keys keep the allocated values alive, so that their addresses
-// are not reused by other values.
-type allocator map[unsafe.Pointer]struct{}
-
-func funcAllocator(any, []any) any {
-	return allocator{}
+// update-assignment operator (`|=`), and the `map_values`, `del`, `delpaths`,
+// `fromstream`, `pick` functions. The keys keep the allocated values alive, so
+// that their addresses are not reused by other values.
+type allocator struct {
+	addrs map[unsafe.Pointer]struct{}
 }
 
-func (a allocator) allocated(v any) bool {
-	_, ok := a[reflect.ValueOf(v).UnsafePointer()]
+func newAllocator() *allocator {
+	return &allocator{map[unsafe.Pointer]struct{}{}}
+}
+
+func funcAllocator(any, []any) any {
+	return newAllocator()
+}
+
+func (a *allocator) allocated(v any) bool {
+	if a == nil {
+		return false
+	}
+	_, ok := a.addrs[reflect.ValueOf(v).UnsafePointer()]
 	return ok
+}
+
+// reset forgets every allocated address. It replaces the map, because clearing
+// a map takes time proportional to the largest size it has had.
+func (a *allocator) reset() {
+	if len(a.addrs) > 0 {
+		a.addrs = map[unsafe.Pointer]struct{}{}
+	}
 }
 
 // release forgets every allocated address when the value is one of them, so
 // that a value handed to a query is copied on update again.
-func (a allocator) release(v any) {
+func (a *allocator) release(v any) {
 	switch v.(type) {
 	case map[string]any, []any:
 		if a.allocated(v) {
-			clear(a)
+			a.reset()
 		}
 	}
 }
 
-func (a allocator) makeObject(l int) map[string]any {
+func (a *allocator) makeObject(l int) map[string]any {
 	v := make(map[string]any, l)
 	if a != nil {
-		a[reflect.ValueOf(v).UnsafePointer()] = struct{}{}
+		a.addrs[reflect.ValueOf(v).UnsafePointer()] = struct{}{}
 	}
 	return v
 }
 
-func (a allocator) makeArray(l, c int) []any {
+func (a *allocator) makeArray(l, c int) []any {
 	v := make([]any, l, max(l, c))
 	if a != nil {
-		a[reflect.ValueOf(v).UnsafePointer()] = struct{}{}
+		a.addrs[reflect.ValueOf(v).UnsafePointer()] = struct{}{}
 	}
 	return v
 }
@@ -1580,9 +1597,13 @@ func funcSetpath(v, p, n any) any {
 	return setpath(v, p, n, nil)
 }
 
-// Used in compiler#compileAssign and compiler#compileModify.
+// Used in compiler#compileAssign, compiler#compileModify, fromstream, and pick.
 func funcSetpathWithAllocator(v any, args []any) any {
-	return setpath(v, args[0], args[1], args[2].(allocator))
+	a := args[2].(*allocator)
+	if v == nil {
+		a.reset() // forget the value fromstream emitted
+	}
+	return setpath(v, args[0], args[1], a)
 }
 
 // Used in compiler#compileModify: the update function may store the value
@@ -1590,18 +1611,18 @@ func funcSetpathWithAllocator(v any, args []any) any {
 // getpath to keep tracking paths through the call.
 func funcGetpathWithAllocator(v any, args []any) any {
 	w := funcGetpath(v, args[0])
-	a := args[1].(allocator)
+	a := args[1].(*allocator)
 	a.release(w)
 	// A slice shares the backing array, but its address differs from the array.
-	if p, _ := args[0].([]any); len(p) > 0 && len(a) > 0 {
+	if p, _ := args[0].([]any); len(p) > 0 && len(a.addrs) > 0 {
 		if _, ok := p[len(p)-1].(map[string]any); ok {
-			clear(a)
+			a.reset()
 		}
 	}
 	return w
 }
 
-func setpath(v, p, n any, a allocator) any {
+func setpath(v, p, n any, a *allocator) any {
 	path, ok := p.([]any)
 	if !ok {
 		return &func1TypeError{"setpath", v, p}
@@ -1614,15 +1635,15 @@ func setpath(v, p, n any, a allocator) any {
 }
 
 func funcDelpaths(v, p any) any {
-	return delpaths(v, p, allocator{})
+	return delpaths(v, p, newAllocator())
 }
 
 // Used in compiler#compileAssign and compiler#compileModify.
 func funcDelpathsWithAllocator(v any, args []any) any {
-	return delpaths(v, args[0], args[1].(allocator))
+	return delpaths(v, args[0], args[1].(*allocator))
 }
 
-func delpaths(v, p any, a allocator) any {
+func delpaths(v, p any, a *allocator) any {
 	paths, ok := p.([]any)
 	if !ok {
 		return &func1TypeError{"delpaths", v, p}
@@ -1655,7 +1676,7 @@ func delpaths(v, p any, a allocator) any {
 				if a.allocated(v) {
 					deleteEmpty(u, a)
 				} else {
-					_, err = update(v, path, empty, allocator{})
+					_, err = update(v, path, empty, newAllocator())
 				}
 			}
 			return &func1WrapError{"delpaths", v, p, err}
@@ -1665,7 +1686,7 @@ func delpaths(v, p any, a allocator) any {
 	return deleteEmpty(u, a)
 }
 
-func update(v any, path []any, n any, a allocator) (any, error) {
+func update(v any, path []any, n any, a *allocator) (any, error) {
 	if len(path) == 0 {
 		return n, nil
 	}
@@ -1714,7 +1735,7 @@ func update(v any, path []any, n any, a allocator) (any, error) {
 	}
 }
 
-func updateObject(v map[string]any, k string, path []any, n any, a allocator) (any, error) {
+func updateObject(v map[string]any, k string, path []any, n any, a *allocator) (any, error) {
 	x, ok := v[k]
 	if !ok && n == struct{}{} {
 		if v == nil {
@@ -1736,7 +1757,7 @@ func updateObject(v map[string]any, k string, path []any, n any, a allocator) (a
 	return w, nil
 }
 
-func updateArrayIndex(v []any, i int, path []any, n any, a allocator) (any, error) {
+func updateArrayIndex(v []any, i int, path []any, n any, a *allocator) (any, error) {
 	var x any
 	if j := clampIndex(i, -1, len(v)); j < 0 {
 		if n == struct{}{} {
@@ -1784,7 +1805,7 @@ func updateArrayIndex(v []any, i int, path []any, n any, a allocator) (any, erro
 	return w, nil
 }
 
-func updateArraySlice(v []any, m map[string]any, path []any, n any, a allocator) (any, error) {
+func updateArraySlice(v []any, m map[string]any, path []any, n any, a *allocator) (any, error) {
 	s, ok := m["start"]
 	if !ok {
 		return nil, &expectedStartEndError{m}
@@ -1854,7 +1875,7 @@ func updateArraySlice(v []any, m map[string]any, path []any, n any, a allocator)
 // Removes the empty values filled by delpaths. Only the arrays and objects
 // allocated on the update can contain them, and other values are shared with
 // the input value, which may be used concurrently, so they must not be modified.
-func deleteEmpty(v any, a allocator) any {
+func deleteEmpty(v any, a *allocator) any {
 	switch v := v.(type) {
 	case struct{}:
 		return nil

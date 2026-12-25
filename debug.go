@@ -200,8 +200,8 @@ func debugValue(v any) string {
 		return fmt.Sprintf("[%d,%d,%d]", v[0], v[1], v[2])
 	case [3]any:
 		return fmt.Sprintf("[%v,%v,%v]", v[0], v[1], v[2])
-	case allocator:
-		return fmt.Sprintf("%v", v)
+	case *allocator:
+		return fmt.Sprintf("%v", v.addrs)
 	default:
 		return Preview(v)
 	}

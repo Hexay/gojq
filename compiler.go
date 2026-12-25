@@ -1005,6 +1005,15 @@ func (c *compiler) compileFunc(e *Func) error {
 			return c.compileCallPc(f, e.Args)
 		}
 	}
+	if c.scopes[0] == c.builtinScope {
+		// Only builtin.jq can use these, because an allocator is not a jq value.
+		switch e.Name {
+		case "_allocator":
+			return c.compileCallInternal([3]any{funcAllocator, 0, e.Name}, e.Args, true, -1)
+		case "_setpath":
+			return c.compileCallInternal([3]any{funcSetpathWithAllocator, 3, e.Name}, e.Args, true, -1)
+		}
+	}
 	if fn, ok := internalFuncs[e.Name]; ok && fn.accept(len(e.Args)) {
 		switch e.Name {
 		case "empty":
